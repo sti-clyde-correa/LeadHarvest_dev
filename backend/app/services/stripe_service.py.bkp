@@ -1,0 +1,71 @@
+import stripe
+from typing import Optional
+from fastapi import HTTPException
+from app.core.config import settings
+
+# Configure Stripe
+stripe.api_key = settings.stripe_secret_key
+
+class StripeService:
+    @staticmethod
+    async def create_checkout_session(tier: str, success_url: str, cancel_url: str) -> dict:
+        """Create a Stripe checkout session for the specified tier."""
+        try:
+            # Get tier configuration
+            if tier not in settings.pricing_tiers:
+                raise HTTPException(status_code=400, detail=f"Invalid tier: {tier}")
+            
+            tier_config = settings.pricing_tiers[tier]
+            
+            checkout_session = stripe.checkout.Session.create(
+                payment_method_types=['card'],
+                line_items=[{
+                    'price_data': {
+                        'currency': 'usd',
+                        'product_data': {
+                            'name': tier_config['name'],
+                            'description': f"{tier_config['credits']} verified leads with AI openers",
+                        },
+                        'unit_amount': tier_config['price'],
+                    },
+                    'quantity': 1,
+                }],
+                mode='payment',
+                success_url=success_url,
+                cancel_url=cancel_url,
+                metadata={
+                    'credits': str(tier_config['credits']),
+                    'tier': tier,
+                    'product': tier
+                }
+            )
+            return {
+                'session_id': checkout_session.id,
+                'session_url': checkout_session.url
+            }
+        except stripe.error.StripeError as e:
+            raise HTTPException(status_code=400, detail=f"Stripe error: {str(e)}")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Error creating checkout session: {str(e)}")
+
+    @staticmethod
+    async def verify_webhook_signature(payload: bytes, signature: str) -> dict:
+        """Verify Stripe webhook signature."""
+        try:
+            event = stripe.Webhook.construct_event(
+                payload, signature, settings.stripe_webhook_secret
+            )
+            return event
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail="Invalid payload")
+        except stripe.error.SignatureVerificationError as e:
+            raise HTTPException(status_code=400, detail="Invalid signature")
+
+    @staticmethod
+    async def get_session(session_id: str) -> Optional[dict]:
+        """Get checkout session details."""
+        try:
+            session = stripe.checkout.Session.retrieve(session_id)
+            return session
+        except stripe.error.StripeError:
+            return None

@@ -1,0 +1,277 @@
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from sqlalchemy.orm import Session
+from typing import List, Optional
+from datetime import datetime, timedelta
+
+from app.core.database import get_db
+from app.core.auth import get_current_user
+from app.models.user import User, CreditPurchase, CreditUsage, CreditType
+from app.schemas.user import (
+    CreditsResponse, 
+    CreditBalance, 
+    CreditUsageRequest, 
+    CreditUsageResponse,
+    PurchaseHistory,
+    UsageHistory,
+    UserDashboard,
+    CREDIT_TIER_CONFIGS
+)
+
+router = APIRouter()
+
+@router.get("/", response_model=CreditsResponse)
+async def get_credits(current_user: User = Depends(get_current_user)):
+    """Get current user's credit balance for all tiers."""
+    return CreditsResponse(
+        basic_credits=current_user.basic_credits,
+        pro_credits=current_user.pro_credits,
+        enterprise_credits=current_user.enterprise_credits,
+        total_credits=current_user.credits
+    )
+
+@router.get("/balance", response_model=CreditBalance)
+async def get_credit_balance(current_user: User = Depends(get_current_user)):
+    """Get detailed credit balance breakdown."""
+    return CreditBalance(
+        basic_credits=current_user.basic_credits,
+        pro_credits=current_user.pro_credits,
+        enterprise_credits=current_user.enterprise_credits,
+        total_credits=current_user.credits
+    )
+
+@router.post("/use", response_model=CreditUsageResponse)
+async def use_credits(
+    usage_request: CreditUsageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Use credits for a specific operation."""
+    credit_type = usage_request.credit_type
+    credits_needed = usage_request.credits_to_use
+    
+    # Check if user has sufficient credits
+    if not current_user.has_sufficient_credits(credit_type, credits_needed):
+        current_balance = current_user.get_credit_balance(credit_type)
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Insufficient {credit_type.value} credits. Required: {credits_needed}, Available: {current_balance}"
+        )
+    
+    # Deduct credits
+    success = current_user.deduct_credits(credit_type, credits_needed)
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to deduct credits"
+        )
+    
+    # Record usage
+    credit_usage = CreditUsage(
+        user_id=current_user.id,
+        credit_type=credit_type,
+        credits_used=credits_needed,
+        leads_found=usage_request.leads_found,
+        operation=usage_request.operation
+    )
+    
+    db.add(credit_usage)
+    db.commit()
+    db.refresh(current_user)
+    
+    return CreditUsageResponse(
+        credits_used=credits_needed,
+        credit_type=credit_type,
+        remaining_balance=current_user.get_credit_balance(credit_type),
+        operation=usage_request.operation
+    )
+
+@router.get("/check/{credit_type}")
+async def check_credit_availability(
+    credit_type: CreditType,
+    credits_needed: int = Query(..., description="Number of credits needed"),
+    current_user: User = Depends(get_current_user)
+):
+    """Check if user has sufficient credits of a specific type."""
+    available = current_user.get_credit_balance(credit_type)
+    sufficient = current_user.has_sufficient_credits(credit_type, credits_needed)
+    
+    return {
+        "credit_type": credit_type,
+        "credits_needed": credits_needed,
+        "credits_available": available,
+        "sufficient": sufficient,
+        "shortfall": max(0, credits_needed - available)
+    }
+
+@router.get("/pricing")
+async def get_credit_pricing():
+    """Get pricing information for all credit tiers."""
+    return {
+        "tiers": CREDIT_TIER_CONFIGS,
+        "currency": "USD",
+        "features_comparison": {
+            "basic": CREDIT_TIER_CONFIGS[CreditType.BASIC].features,
+            "pro": CREDIT_TIER_CONFIGS[CreditType.PRO].features,
+            "enterprise": CREDIT_TIER_CONFIGS[CreditType.ENTERPRISE].features
+        }
+    }
+
+@router.get("/history/purchases", response_model=List[PurchaseHistory])
+async def get_purchase_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    limit: int = Query(10, description="Number of records to return")
+):
+    """Get user's credit purchase history."""
+    purchases = db.query(CreditPurchase)\
+        .filter(CreditPurchase.user_id == current_user.id)\
+        .order_by(CreditPurchase.created_at.desc())\
+        .limit(limit)\
+        .all()
+    
+    return [
+        PurchaseHistory(
+            id=p.id,
+            credit_type=p.credit_type,
+            credits_purchased=p.credits_purchased,
+            amount_paid=p.amount_paid,
+            status=p.status,
+            created_at=p.created_at
+        ) for p in purchases
+    ]
+
+@router.get("/history/usage", response_model=List[UsageHistory])
+async def get_usage_history(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    limit: int = Query(10, description="Number of records to return"),
+    credit_type: Optional[CreditType] = Query(None, description="Filter by credit type")
+):
+    """Get user's credit usage history."""
+    query = db.query(CreditUsage)\
+        .filter(CreditUsage.user_id == current_user.id)
+    
+    if credit_type:
+        query = query.filter(CreditUsage.credit_type == credit_type)
+    
+    usage_records = query.order_by(CreditUsage.created_at.desc())\
+        .limit(limit)\
+        .all()
+    
+    return [
+        UsageHistory(
+            id=u.id,
+            credit_type=u.credit_type,
+            credits_used=u.credits_used,
+            leads_found=u.leads_found,
+            operation=u.operation,
+            created_at=u.created_at
+        ) for u in usage_records
+    ]
+
+@router.get("/dashboard", response_model=UserDashboard)
+async def get_user_dashboard(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get comprehensive dashboard data for the user."""
+    # Get recent purchases (last 5)
+    recent_purchases = db.query(CreditPurchase)\
+        .filter(CreditPurchase.user_id == current_user.id)\
+        .order_by(CreditPurchase.created_at.desc())\
+        .limit(5)\
+        .all()
+    
+    # Get recent usage (last 10)
+    recent_usage = db.query(CreditUsage)\
+        .filter(CreditUsage.user_id == current_user.id)\
+        .order_by(CreditUsage.created_at.desc())\
+        .limit(10)\
+        .all()
+    
+    # Calculate total leads generated
+    total_leads = db.query(CreditUsage)\
+        .filter(CreditUsage.user_id == current_user.id)\
+        .with_entities(db.func.sum(CreditUsage.leads_found))\
+        .scalar() or 0
+    
+    return UserDashboard(
+        user=current_user,
+        credit_balance=CreditBalance(
+            basic_credits=current_user.basic_credits,
+            pro_credits=current_user.pro_credits,
+            enterprise_credits=current_user.enterprise_credits,
+            total_credits=current_user.credits
+        ),
+        recent_purchases=[
+            PurchaseHistory(
+                id=p.id,
+                credit_type=p.credit_type,
+                credits_purchased=p.credits_purchased,
+                amount_paid=p.amount_paid,
+                status=p.status,
+                created_at=p.created_at
+            ) for p in recent_purchases
+        ],
+        recent_usage=[
+            UsageHistory(
+                id=u.id,
+                credit_type=u.credit_type,
+                credits_used=u.credits_used,
+                leads_found=u.leads_found,
+                operation=u.operation,
+                created_at=u.created_at
+            ) for u in recent_usage
+        ],
+        total_leads_generated=total_leads
+    )
+
+@router.get("/stats")
+async def get_credit_stats(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get detailed credit statistics and analytics."""
+    # Credits used in last 30 days by type
+    thirty_days_ago = datetime.utcnow() - timedelta(days=30)
+    
+    stats_query = db.query(
+        CreditUsage.credit_type,
+        db.func.sum(CreditUsage.credits_used).label("credits_used"),
+        db.func.sum(CreditUsage.leads_found).label("leads_found"),
+        db.func.count(CreditUsage.id).label("searches_performed")
+    ).filter(
+        CreditUsage.user_id == current_user.id,
+        CreditUsage.created_at >= thirty_days_ago
+    ).group_by(CreditUsage.credit_type).all()
+    
+    # Total lifetime stats
+    lifetime_stats = db.query(
+        db.func.sum(CreditUsage.credits_used).label("total_credits_used"),
+        db.func.sum(CreditUsage.leads_found).label("total_leads_found"),
+        db.func.count(CreditUsage.id).label("total_searches")
+    ).filter(CreditUsage.user_id == current_user.id).first()
+    
+    return {
+        "current_balance": {
+            "basic_credits": current_user.basic_credits,
+            "pro_credits": current_user.pro_credits,
+            "enterprise_credits": current_user.enterprise_credits,
+            "total_credits": current_user.credits
+        },
+        "last_30_days": {
+            stat.credit_type.value: {
+                "credits_used": stat.credits_used,
+                "leads_found": stat.leads_found,
+                "searches_performed": stat.searches_performed,
+                "cost_per_lead": round(stat.credits_used / max(stat.leads_found, 1) * CREDIT_TIER_CONFIGS[stat.credit_type].price_per_credit, 2)
+            } for stat in stats_query
+        },
+        "lifetime": {
+            "total_credits_used": lifetime_stats.total_credits_used or 0,
+            "total_leads_found": lifetime_stats.total_leads_found or 0,
+            "total_searches": lifetime_stats.total_searches or 0,
+            "average_leads_per_search": round((lifetime_stats.total_leads_found or 0) / max(lifetime_stats.total_searches or 1, 1), 1)
+        }
+    }
+

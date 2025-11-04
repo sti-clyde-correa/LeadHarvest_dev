@@ -1,0 +1,230 @@
+import asyncio
+from datetime import datetime
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.core.auth import get_current_user
+from app.models.user import User
+from app.models.lead import Lead
+from app.models.search_query import SearchQuery
+from app.schemas.lead import LeadSearchRequest, LeadSearchResponse, LeadListResponse
+from app.services.data_provider_service import DataProviderService
+from app.services.email_verification_service import EmailVerificationService
+from app.services.openai_service import OpenAIService
+from app.core.config import settings
+
+router = APIRouter()
+
+@router.post("/search", response_model=LeadSearchResponse)
+async def search_leads(
+    request: LeadSearchRequest,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Search for leads and process them with verification and AI openers."""
+    
+    # Check if user has enough credits
+    if current_user.credits <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Insufficient credits. Please purchase the Pro Pack."
+        )
+    
+    # Validate search limit
+    limit = min(request.filters.limit, current_user.credits, settings.max_leads_per_search)
+    
+    # Create search query record
+    search_query = SearchQuery(
+        user_id=current_user.id,
+        filters_json=request.filters.dict(),
+        status="pending"
+    )
+    db.add(search_query)
+    db.commit()
+    db.refresh(search_query)
+    
+    # Start background processing
+    background_tasks.add_task(
+        process_leads_background,
+        search_query.id,
+        current_user.id,
+        request.filters.dict(),
+        limit,
+        db
+    )
+    
+    return LeadSearchResponse(
+        query_id=search_query.id,
+        status="processing",
+        total_leads_found=0,
+        valid_leads_count=0,
+        credits_used=0,
+        message="Lead search started. Check back in a few minutes for results."
+    )
+
+@router.get("/{query_id}", response_model=LeadListResponse)
+async def get_leads(
+    query_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get leads from a specific search query."""
+    
+    # Get search query
+    search_query = db.query(SearchQuery).filter(
+        SearchQuery.id == query_id,
+        SearchQuery.user_id == current_user.id
+    ).first()
+    
+    if not search_query:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Search query not found"
+        )
+    
+    # Get leads for this query
+    leads = db.query(Lead).filter(Lead.query_id == query_id).all()
+    
+    return LeadListResponse(
+        leads=leads,
+        total_count=len(leads),
+        query_id=query_id
+    )
+
+async def process_leads_background(
+    query_id: int,
+    user_id: int,
+    filters: dict,
+    limit: int,
+    db: Session
+):
+    """Background task to process leads with verification and AI openers."""
+    try:
+        # Update query status
+        search_query = db.query(SearchQuery).filter(SearchQuery.id == query_id).first()
+        if not search_query:
+            return
+        
+        search_query.status = "processing"
+        db.commit()
+        
+        # Search for leads
+        leads_data = await DataProviderService.search_leads(filters)
+        total_leads = len(leads_data)
+        
+        # Limit results
+        leads_data = leads_data[:limit]
+        
+        # Verify emails
+        emails = [lead["email"] for lead in leads_data]
+        verification_results = await EmailVerificationService.verify_bulk_emails(emails)
+        
+        # Generate AI openers for valid leads
+        valid_leads = []
+        for lead_data in leads_data:
+            if verification_results.get(lead_data["email"], False):
+                # Generate AI opener
+                opener = await OpenAIService.generate_opener(
+                    lead_data["full_name"],
+                    lead_data["title"],
+                    lead_data["company"],
+                    lead_data.get("industry", "technology")
+                )
+                
+                # Create lead record
+                lead = Lead(
+                    query_id=query_id,
+                    full_name=lead_data["full_name"],
+                    title=lead_data["title"],
+                    company=lead_data["company"],
+                    email=lead_data["email"],
+                    phone=lead_data.get("phone"),
+                    industry=lead_data.get("industry"),
+                    company_size=lead_data.get("company_size"),
+                    location=lead_data.get("location"),
+                    verified_status=True,
+                    ai_opener=opener
+                )
+                db.add(lead)
+                valid_leads.append(lead)
+        
+        # Update user credits
+        user = db.query(User).filter(User.id == user_id).first()
+        if user:
+            user.credits -= len(valid_leads)
+        
+        # Update search query
+        search_query.status = "completed"
+        search_query.total_leads_found = total_leads
+        search_query.valid_leads_count = len(valid_leads)
+        search_query.credits_used = len(valid_leads)
+        search_query.completed_at = datetime.utcnow()
+        
+        db.commit()
+        
+    except Exception as e:
+        # Update query status to failed
+        search_query = db.query(SearchQuery).filter(SearchQuery.id == query_id).first()
+        if search_query:
+            search_query.status = "failed"
+            db.commit()
+        print(f"Error processing leads: {str(e)}")
+
+@router.post("/export/csv")
+async def export_leads_csv(
+    query_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Export leads to CSV format."""
+    
+    # Get leads for this query
+    leads = db.query(Lead).filter(
+        Lead.query_id == query_id,
+        SearchQuery.user_id == current_user.id
+    ).join(SearchQuery).all()
+    
+    if not leads:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No leads found for this query"
+        )
+    
+    # Generate CSV content
+    csv_content = "Name,Title,Company,Email,Phone,Industry,Location,AI Opener\n"
+    for lead in leads:
+        csv_content += f'"{lead.full_name}","{lead.title}","{lead.company}","{lead.email}","{lead.phone or ""}","{lead.industry or ""}","{lead.location or ""}","{lead.ai_opener or ""}"\n'
+    
+    return {
+        "csv_content": csv_content,
+        "filename": f"leads_query_{query_id}.csv",
+        "total_leads": len(leads)
+    }
+
+@router.post("/crm/hubspot")
+async def push_to_hubspot(
+    query_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Push leads to HubSpot (stub implementation)."""
+    
+    # Get leads for this query
+    leads = db.query(Lead).filter(
+        Lead.query_id == query_id,
+        SearchQuery.user_id == current_user.id
+    ).join(SearchQuery).all()
+    
+    if not leads:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No leads found for this query"
+        )
+    
+    # Stub implementation - in production, this would integrate with HubSpot API
+    return {
+        "message": f"Successfully pushed {len(leads)} leads to HubSpot",
+        "leads_pushed": len(leads),
+        "status": "success"
+    }

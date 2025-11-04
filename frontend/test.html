@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LeadHarvest - Working Search</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 800px; margin: 50px auto; padding: 20px; }
+        .form-group { margin: 20px 0; }
+        button { background: #007bff; color: white; padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; }
+        input, select { padding: 8px; width: 200px; margin: 5px; }
+        .results { margin-top: 30px; padding: 20px; background: #f8f9fa; border-radius: 5px; }
+        .lead { margin: 10px 0; padding: 15px; background: white; border-radius: 5px; border: 1px solid #ddd; }
+    </style>
+</head>
+<body>
+    <h1>LeadHarvest - Direct Search Test</h1>
+    
+    <div class="form-group">
+        <label>Email:</label>
+        <input type="email" id="email" value="admin@leadharvest.org">
+    </div>
+    <div class="form-group">
+        <label>Password:</label>
+        <input type="password" id="password" value="YourSecurePassword123">
+    </div>
+    <button onclick="login()">Login</button>
+    
+    <hr>
+    
+    <div class="form-group">
+        <label>Industry:</label>
+        <select id="industry">
+            <option value="">Any</option>
+            <option value="Technology">Technology</option>
+            <option value="Healthcare">Healthcare</option>
+            <option value="Finance">Finance</option>
+        </select>
+    </div>
+    <div class="form-group">
+        <label>Limit:</label>
+        <input type="number" id="limit" value="5" min="1" max="10">
+    </div>
+    <button onclick="search()">Search Leads</button>
+    
+    <div id="results"></div>
+
+    <script>
+        let token = '';
+        
+        async function login() {
+            const email = document.getElementById('email').value;
+            const password = document.getElementById('password').value;
+            
+            try {
+                const response = await fetch('http://3.239.227.104:8000/api/v1/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password })
+                });
+                
+                const data = await response.json();
+                token = data.access_token;
+                alert('Logged in successfully!');
+            } catch (error) {
+                alert('Login failed: ' + error.message);
+            }
+        }
+        
+        async function search() {
+            if (!token) {
+                alert('Please login first');
+                return;
+            }
+            
+            const industry = document.getElementById('industry').value;
+            const limit = parseInt(document.getElementById('limit').value);
+            
+            document.getElementById('results').innerHTML = 'Searching...';
+            
+            try {
+                // Start search
+                const searchResponse = await fetch('http://3.239.227.104:8000/api/v1/leads/search', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        filters: { industry, limit }
+                    })
+                });
+                
+                const searchData = await searchResponse.json();
+                const queryId = searchData.query_id;
+                
+                // Wait 5 seconds then get results
+                setTimeout(async () => {
+                    const resultsResponse = await fetch(`http://3.239.227.104:8000/api/v1/leads/${queryId}`, {
+                        headers: { 'Authorization': `Bearer ${token}` }
+                    });
+                    
+                    const results = await resultsResponse.json();
+                    displayResults(results.leads);
+                }, 5000);
+                
+            } catch (error) {
+                document.getElementById('results').innerHTML = 'Search failed: ' + error.message;
+            }
+        }
+        
+        function displayResults(leads) {
+            let html = '<h2>Results:</h2>';
+            leads.forEach(lead => {
+                html += `
+                    <div class="lead">
+                        <strong>${lead.full_name}</strong> - ${lead.title} at ${lead.company}<br>
+                        📧 ${lead.email}<br>
+                        📞 ${lead.phone || 'N/A'}<br>
+                        💬 ${lead.ai_opener}<br>
+                    </div>
+                `;
+            });
+            document.getElementById('results').innerHTML = html;
+        }
+    </script>
+</body>
+</html>

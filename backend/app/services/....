@@ -1,0 +1,22 @@
+import asyncio
+from app.services.lead411_service import Lead411Service
+
+async def test_auth():
+    service = Lead411Service()
+    try:
+        token = await service.authenticate()
+        print(f"✅ Authentication successful!")
+        print(f"Token: {token[:50]}...")  # Show first 50 chars
+        
+        # Test get quota
+        quota = await service.get_quota()
+        print(f"📊 Credits remaining: {quota}")
+        
+    except Exception as e:
+        print(f"❌ Error: {e}")
+    finally:
+        await service.close_session()
+
+if __name__ == "__main__":
+    asyncio.run(test_auth())
+

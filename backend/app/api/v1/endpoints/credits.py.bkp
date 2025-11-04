@@ -1,0 +1,11 @@
+from fastapi import APIRouter, Depends
+from app.core.auth import get_current_user
+from app.models.user import User
+from app.schemas.user import CreditsResponse
+
+router = APIRouter()
+
+@router.get("/", response_model=CreditsResponse)
+async def get_credits(current_user: User = Depends(get_current_user)):
+    """Get current user's credit balance."""
+    return CreditsResponse(credits=current_user.credits)

@@ -1,0 +1,22 @@
+{
+  "leads": [
+    {
+      "first_name": "Test",
+      "last_name": "User", 
+      "email": "test@example.com",
+      "title": "CEO",
+      "company_name": "Test Corp",
+      "industry": "Technology",
+      "location": "New York",
+      "ai_opener": "Hi Test, great opener",
+      "company_intelligence": {"business_model": "SaaS"},
+      "multi_channel_sequence": {"email": "Email1", "linkedin": "LinkedIn1"},
+      "advanced_lead_score": {"score": 90},
+      "intent_signals": {"buying_intent": "high"},
+      "enhancement_level": "enterprise",
+      "ai_model_used": "gpt-4"
+    }
+  ],
+  "credit_type": "enterprise",
+  "format": "csv"
+}

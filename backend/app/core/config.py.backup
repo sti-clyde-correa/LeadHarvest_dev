@@ -1,0 +1,63 @@
+from pydantic_settings import BaseSettings
+from typing import Optional, Dict, Any
+
+class Settings(BaseSettings):
+    # Database
+    database_url: str = "sqlite:///./leadharvest.db"
+    redis_url: str = "redis://localhost:6379"
+    
+    # Security
+    secret_key: str = "your-super-secret-key-change-in-production"
+    algorithm: str = "HS256"
+    access_token_expire_minutes: int = 30
+    
+    # Stripe
+    stripe_secret_key: Optional[str] = None
+    stripe_public_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    
+    # OpenAI
+    openai_api_key: Optional[str] = None
+    openai_model: str = "gpt-4"
+    
+    # Email Verification
+    neverbounce_api_key: Optional[str] = None
+    
+    # Data Provider
+    data_provider_api_key: Optional[str] = None
+    data_provider_url: str = "https://api.dataprovider.com/v1"
+    
+    # HubSpot
+    hubspot_api_key: Optional[str] = None
+    
+    # Application
+    max_leads_per_search: int = 100
+    
+    # Pricing Tiers
+    pricing_tiers: Dict[str, Dict[str, Any]] = {
+        "starter": {
+            "price": 4900,  # $49.00 in cents
+            "credits": 25,
+            "name": "Starter Pack"
+        },
+        "pro": {
+            "price": 14900,  # $149.00 in cents
+            "credits": 100,
+            "name": "Pro Pack"
+        },
+        "enterprise": {
+            "price": 49900,  # $499.00 in cents
+            "credits": 500,
+            "name": "Enterprise Pack"
+        }
+    }
+    
+    # Development
+    debug: bool = True
+    environment: str = "development"
+    
+    class Config:
+        env_file = ".env"
+        case_sensitive = False
+
+settings = Settings()

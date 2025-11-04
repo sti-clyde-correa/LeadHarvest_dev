@@ -1,0 +1,272 @@
+import React, { useState, useEffect } from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
+import { api } from '../services/api'
+import { ArrowLeft, Download, ExternalLink, CheckCircle, Clock, Users, Zap, MapPin, Building } from 'lucide-react'
+import toast from 'react-hot-toast'
+
+interface Lead {
+  id: number
+  full_name: string
+  title: string
+  company: string
+  email: string
+  phone: string
+  industry: string
+  company_size: string
+  location: string
+  verified_status: boolean
+  ai_opener: string
+  created_at: string
+}
+
+interface SearchQuery {
+  id: number
+  status: string
+  total_leads_found: number
+  valid_leads_count: number
+  credits_used: number
+  created_at: string
+}
+
+export default function Results() {
+  const { queryId } = useParams()
+  const { user } = useAuth()
+  const navigate = useNavigate()
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [searchQuery, setSearchQuery] = useState<SearchQuery | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState(false)
+
+  useEffect(() => {
+    if (queryId) {
+      fetchResults()
+    }
+  }, [queryId])
+
+  const fetchResults = async () => {
+    try {
+      const response = await api.get(`/leads/${queryId}`)
+      setLeads(response.data.leads)
+      setSearchQuery(response.data)
+    } catch (error) {
+      toast.error('Failed to load results')
+      navigate('/dashboard')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleExportCSV = async () => {
+    setExporting(true)
+    try {
+      const response = await api.post(`/leads/export/csv?query_id=${queryId}`)
+      const { csv_content, filename } = response.data
+      
+      // Create and download CSV file
+      const blob = new Blob([csv_content], { type: 'text/csv' })
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      window.URL.revokeObjectURL(url)
+      document.body.removeChild(a)
+      
+      toast.success('CSV exported successfully!')
+    } catch (error) {
+      toast.error('Failed to export CSV')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handlePushToHubSpot = async () => {
+    try {
+      await api.post(`/leads/crm/hubspot?query_id=${queryId}`)
+      toast.success('Leads pushed to HubSpot successfully!')
+    } catch (error) {
+      toast.error('Failed to push to HubSpot')
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen gradient-bg flex items-center justify-center">
+        <div className="text-center">
+          <div className="loading-spinner mx-auto mb-4"></div>
+          <p className="text-gray-600">Loading results...</p>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen gradient-bg">
+      {/* Sticky Navigation with Glassmorphism */}
+      <nav className="nav-glass sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between items-center h-16">
+            <div className="flex items-center">
+              <button
+                onClick={() => navigate('/dashboard')}
+                className="flex items-center text-gray-600 hover:text-gray-900 mr-4 transition-colors duration-200"
+              >
+                <ArrowLeft className="w-4 h-4 mr-2" />
+                Back to Dashboard
+              </button>
+              <h1 className="text-2xl font-bold text-gradient">Search Results</h1>
+            </div>
+            <div className="flex items-center space-x-4">
+              <button
+                onClick={handleExportCSV}
+                disabled={exporting}
+                className="btn-secondary flex items-center"
+              >
+                {exporting ? (
+                  <div className="loading-spinner mr-2"></div>
+                ) : (
+                  <Download className="w-4 h-4 mr-2" />
+                )}
+                Export CSV
+              </button>
+              <button
+                onClick={handlePushToHubSpot}
+                className="btn-primary flex items-center"
+              >
+                <ExternalLink className="w-4 h-4 mr-2" />
+                Push to HubSpot
+              </button>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Enhanced Summary */}
+        {searchQuery && (
+          <div className="feature-card mb-8">
+            <div className="grid md:grid-cols-4 gap-6">
+              <div className="glass-card text-center p-6">
+                <div className="bg-gradient-to-br from-blue-500 to-indigo-600 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-4 text-white">
+                  <Users className="w-6 h-6" />
+                </div>
+                <div className="text-3xl font-bold text-gray-900 mb-1">{searchQuery.total_leads_found}</div>
+                <div className="text-sm text-gray-600">Total Found</div>
+              </div>
+              
+              <div className="glass-card text-center p-6">
+                <div className="bg-gradient-to-br from-green-500 to-emerald-600 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-4 text-white">
+                  <CheckCircle className="w-6 h-6" />
+                </div>
+                <div className="text-3xl font-bold text-gray-900 mb-1">{searchQuery.valid_leads_count}</div>
+                <div className="text-sm text-gray-600">Valid Leads</div>
+              </div>
+              
+              <div className="glass-card text-center p-6">
+                <div className="bg-gradient-to-br from-primary-500 to-indigo-600 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-4 text-white">
+                  <Zap className="w-6 h-6" />
+                </div>
+                <div className="text-3xl font-bold text-gray-900 mb-1">{searchQuery.credits_used}</div>
+                <div className="text-sm text-gray-600">Credits Used</div>
+              </div>
+              
+              <div className="glass-card text-center p-6">
+                <div className="bg-gradient-to-br from-purple-500 to-pink-600 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-4 text-white">
+                  {searchQuery.status === 'completed' ? (
+                    <CheckCircle className="w-6 h-6" />
+                  ) : (
+                    <Clock className="w-6 h-6" />
+                  )}
+                </div>
+                <div className="text-sm font-medium capitalize mb-1">{searchQuery.status}</div>
+                <div className="text-sm text-gray-600">Status</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Enhanced Leads Table */}
+        <div className="feature-card">
+          <div className="px-6 py-4 border-b border-gray-200/50">
+            <h2 className="text-xl font-semibold text-gray-900">Leads ({leads.length})</h2>
+          </div>
+          
+          {leads.length === 0 ? (
+            <div className="text-center py-12">
+              <div className="bg-gradient-to-br from-gray-100 to-gray-200 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6">
+                <Users className="w-10 h-10 text-gray-400" />
+              </div>
+              <p className="text-gray-600">No leads found for this search.</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200/50">
+                <thead className="bg-gray-50/50">
+                  <tr>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                      Contact
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                      Company
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                      Location
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                      Status
+                    </th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                      AI Opener
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white/50 divide-y divide-gray-200/50">
+                  {leads.map((lead) => (
+                    <tr key={lead.id} className="hover:bg-white/80 transition-colors duration-200">
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div>
+                          <div className="text-sm font-medium text-gray-900">{lead.full_name}</div>
+                          <div className="text-sm text-gray-500">{lead.title}</div>
+                          <div className="text-sm text-gray-500">{lead.email}</div>
+                          {lead.phone && (
+                            <div className="text-sm text-gray-500">{lead.phone}</div>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <div>
+                          <div className="text-sm font-medium text-gray-900">{lead.company}</div>
+                          <div className="text-sm text-gray-500">{lead.industry}</div>
+                          <div className="text-sm text-gray-500">{lead.company_size}</div>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
+                        {lead.location}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span className={`inline-flex px-3 py-1 text-xs font-semibold rounded-full ${
+                          lead.verified_status
+                            ? 'bg-green-100 text-green-800'
+                            : 'bg-red-100 text-red-800'
+                        }`}>
+                          {lead.verified_status ? 'Verified' : 'Invalid'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="text-sm text-gray-900 max-w-xs">
+                          {lead.ai_opener || 'No opener generated'}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

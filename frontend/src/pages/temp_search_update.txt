@@ -1,0 +1,5 @@
+# We need to:
+# 1. Add searchResults state
+# 2. Modify the success handling to store results instead of redirecting
+# 3. Add a results display section
+# 4. Update credit balance after search

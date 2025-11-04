@@ -1,0 +1,119 @@
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+from app.core.database import get_db
+from app.core.auth import get_current_user
+from app.models.user import User
+from app.schemas.checkout import CheckoutSessionRequest, CheckoutSessionResponse, PaymentSuccessResponse
+from app.services.stripe_service import StripeService
+from app.core.config import settings
+
+router = APIRouter()
+
+@router.post("/session", response_model=CheckoutSessionResponse)
+async def create_checkout_session(
+    request: CheckoutSessionRequest,
+    current_user: User = Depends(get_current_user)
+):
+    """Create a Stripe checkout session for the specified tier."""
+    try:
+        session_data = await StripeService.create_checkout_session(
+            tier=request.tier,
+            success_url=request.success_url,
+            cancel_url=request.cancel_url
+        )
+        
+        return CheckoutSessionResponse(
+            session_id=session_data["session_id"],
+            session_url=session_data["session_url"]
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+@router.post("/webhook")
+async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
+    """Handle Stripe webhook events."""
+    try:
+        # Get the raw body
+        body = await request.body()
+        signature = request.headers.get("stripe-signature")
+        
+        if not signature:
+            raise HTTPException(status_code=400, detail="Missing stripe-signature header")
+        
+        # Verify webhook signature
+        event = await StripeService.verify_webhook_signature(body, signature)
+        
+        # Handle the event
+        if event["type"] == "checkout.session.completed":
+            session = event["data"]["object"]
+            
+            # Get user email from session metadata or customer
+            customer_email = session.get("customer_details", {}).get("email")
+            if not customer_email:
+                raise HTTPException(status_code=400, detail="No customer email found")
+            
+            # Get tier and credits from metadata
+            tier = session.get("metadata", {}).get("tier", "pro")
+            credits_to_add = int(session.get("metadata", {}).get("credits", 100))
+            
+            # Find user by email
+            user = db.query(User).filter(User.email == customer_email).first()
+            if not user:
+                # Create new user if doesn't exist
+                user = User(
+                    email=customer_email,
+                    hashed_password="",  # Will be set during registration
+                    credits=credits_to_add
+                )
+                db.add(user)
+            else:
+                # Add credits to existing user
+                user.credits += credits_to_add
+            
+            db.commit()
+            
+            return {"status": "success", "message": "Payment processed successfully"}
+        
+        return {"status": "success", "message": "Webhook received"}
+        
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Webhook error: {str(e)}"
+        )
+
+@router.get("/success/{session_id}")
+async def payment_success(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Handle successful payment and add credits to user."""
+    try:
+        # Verify session
+        session = await StripeService.get_session(session_id)
+        if not session or session.payment_status != "paid":
+            raise HTTPException(status_code=400, detail="Invalid or unpaid session")
+        
+        # Get tier and credits from metadata
+        tier = session.get("metadata", {}).get("tier", "pro")
+        credits_to_add = int(session.get("metadata", {}).get("credits", 100))
+        
+        # Add credits to user
+        current_user.credits += credits_to_add
+        db.commit()
+        
+        return PaymentSuccessResponse(
+            user_id=current_user.id,
+            credits_added=credits_to_add,
+            tier=tier
+        )
+        
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )

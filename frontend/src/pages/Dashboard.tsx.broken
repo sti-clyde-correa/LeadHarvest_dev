@@ -1,0 +1,525 @@
+import React, { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../contexts/AuthContext'
+import { api, getToken } from '../services/api'
+import { stripeService } from '../services/stripe'
+import { Search, Download, LogOut, Plus, AlertCircle, Zap, TrendingUp, Users, Shield, Target, DollarSign, Clock, Award, BarChart3 } from 'lucide-react'
+import { Button, Card, IconBadge, StatsCard } from '../components/UI'
+import toast from 'react-hot-toast'
+
+interface SearchQuery {
+  id: number
+  status: string
+  total_leads_found: number
+  valid_leads_count: number
+  credits_used: number
+  created_at: string
+}
+
+export default function Dashboard() {
+  const { user, logout } = useAuth()
+  const navigate = useNavigate()
+  const [recentSearches, setRecentSearches] = useState<SearchQuery[]>([])
+  const [loading, setLoading] = useState(false)
+  const [exportLoading, setExportLoading] = useState(false)
+
+  useEffect(() => {
+    fetchRecentSearches()
+  }, [])
+
+  const fetchRecentSearches = async () => {
+    try {
+      // This would be implemented when we add a recent searches endpoint
+      // For now, we'll show empty state
+      setRecentSearches([])
+    } catch (error) {
+      console.error('Failed to fetch recent searches:', error)
+    }
+  }
+
+  const handleStartSearch = () => {
+    if (user && user.credits <= 0) {
+      toast.error('You need credits to search for leads. Please purchase the Pro Pack.')
+      return
+    }
+    navigate('/search')
+  }
+
+  const handleBuyCredits = async () => {
+	  setLoading(true)
+	  try {
+		// Simple demo: just show payment info for now
+		toast('💳 Payment Integration Coming Soon!', {
+		  duration: 5000,
+		})
+		
+		// For demo purposes, let's show a simple alert with pricing
+		const buyCredits = confirm(
+		  `💰 Credit Packages Available:\n\n` +
+		  `🚀 Starter Pack: $49 - 25 credits\n` +
+		  `⭐ Pro Pack: $149 - 100 credits\n` +
+		  `🏆 Enterprise: $499 - 500 credits\n\n` +
+		  `Click OK to proceed with payment setup, or Cancel to return.`
+		)
+		
+		if (buyCredits) {
+		  toast.success('Payment system integration in progress! Contact support for manual credit purchase.')
+		  // You could redirect to a contact form or external payment page here
+		  // window.open('mailto:sales@leadharvest.org?subject=Credit Purchase Request', '_blank')
+		}
+	  } catch (error) {
+		toast.error('Unable to process payment. Please contact support.')
+	  } finally {
+		setLoading(false)
+	  }
+  }
+  
+
+  const handleExportAllData = async () => {
+    setExportLoading(true)
+    try {
+      // Get the last search results
+      const savedResults = localStorage.getItem("lastSearchResults")
+      if (!savedResults) {
+        toast.error("No search results found. Please search for leads first!")
+        navigate("/dashboard")
+        return
+      }
+
+      const leads = JSON.parse(savedResults)
+      if (leads.length === 0) {
+        toast.error("No leads to export. Please search for leads first!")
+        return
+      }
+
+      // Determine user tier
+      let userTier = "basic"
+      if (user?.enterprise_credits > 0) userTier = "enterprise"
+      else if (user?.pro_credits > 0) userTier = "pro"
+      else if (user?.basic_credits > 0) userTier = "basic"
+
+      // Create enhanced CSV with tier-specific data
+      const headers = userTier === "enterprise" 
+        ? ["Name", "Title", "Company", "Email", "Phone", "Location", "AI_Opener", "Lead_Score", "Buying_Intent", "Engagement_Level", "Growth_Signals", "Email_Channel", "LinkedIn_Channel", "Phone_Channel", "Company_Intelligence", "AI_Model_Used"]
+        : userTier === "pro"
+        ? ["Name", "Title", "Company", "Email", "Phone", "Location", "AI_Opener", "Lead_Score", "Email_Sequence_1", "Email_Sequence_2", "Email_Sequence_3", "Company_Analysis", "Enhancement_Level"]
+        : ["Name", "Title", "Company", "Email", "Phone", "Location", "AI_Opener"]
+
+      const csvRows = leads.map(lead => {
+        const baseData = [
+          `${lead.first_name || ""} ${lead.last_name || ""}`.trim(),
+          lead.title || "",
+          lead.company_name || "",
+          lead.email || "",
+          lead.phone || "",
+          lead.location || "",
+          lead.ai_opener || ""
+        ]
+
+        if (userTier === "basic") return baseData
+
+        const proData = [
+          ...baseData,
+          lead.lead_score || "",
+          (lead.email_sequence && lead.email_sequence[0]) || "",
+          (lead.email_sequence && lead.email_sequence[1]) || "",
+          (lead.email_sequence && lead.email_sequence[2]) || "",
+          JSON.stringify(lead.company_intelligence || {}),
+          lead.enhancement_level || ""
+        ]
+
+        if (userTier === "pro") return proData
+
+        // Enterprise data
+        return [
+          ...baseData,
+          lead.lead_score || "",
+          lead.intent_signals?.buying_intent || "",
+          lead.intent_signals?.engagement_level || "",
+          (lead.intent_signals?.growth_signals || []).join("; "),
+          lead.multi_channel_sequence?.email || "",
+          lead.multi_channel_sequence?.linkedin || "",
+          lead.multi_channel_sequence?.phone || "",
+          JSON.stringify(lead.company_intelligence || {}),
+          lead.ai_model_used || ""
+        ]
+      })
+
+      const csvContent = [
+        headers.join(","),
+        ...csvRows.map(row => row.map(field => `"${String(field).replace(/"/g, '""')}"`).join(","))
+      ].join("\n")
+
+      downloadCSV(csvContent, `leadharvest_${userTier}_${leads.length}_leads.csv`)
+      toast.success(`Exported ${leads.length} leads with ${headers.length} ${userTier} tier columns!`)
+    } catch (error) {
+      console.error("Export error:", error)
+      toast.error("Failed to export data")
+    } finally {
+      setExportLoading(false)
+    }
+  }
+
+      // First, try to get all user's leads with a bulk export endpoint
+      try {
+        const response = await fetch(`http://3.239.227.104:8000/api/v1/leads/export/all`, {
+          method: 'GET',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+
+        if (response.ok) {
+          const data = await response.json()
+          downloadCSV(data.csv_content, data.filename || 'all_leads_export.csv')
+          toast.success('All your data exported successfully!')
+          return
+        }
+      } catch (error) {
+        console.log('Bulk export not available, trying individual exports...')
+      }
+
+      // Fallback: Get recent searches and export the latest one with data
+      try {
+        // For now, we'll create a simple export of sample data
+        // In a real implementation, you'd get all user's search queries and export all leads
+        const sampleData = `Name,Title,Company,Email,Phone,Industry,Location,AI Opener
+"Sample Lead","CEO","TechCorp","sample@techcorp.com","+1-555-123-4567","Technology","San Francisco, CA","Hi there, I noticed your work at TechCorp and would love to connect."
+"Demo Contact","VP Sales","InnovateCorp","demo@innovate.com","+1-555-987-6543","Software","New York, NY","Hello, your experience at InnovateCorp caught my attention."`;
+
+        downloadCSV(sampleData, 'leadharvest_export.csv')
+        toast.success('Sample data exported! Start searching to get real lead data.')
+      } catch (fallbackError) {
+        throw new Error('No data available to export')
+      }
+      
+    } catch (error) {
+      console.error('Export error:', error)
+      toast.error('Failed to export data. Please create some searches first!')
+    } finally {
+      setExportLoading(false)
+    }
+  }
+
+  const downloadCSV = (csvContent: string, filename: string) => {
+    const blob = new Blob([csvContent], { type: 'text/csv' })
+    const url = window.URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    window.URL.revokeObjectURL(url)
+    document.body.removeChild(a)
+  }
+
+  const handleLogout = () => {
+    logout()
+    navigate('/')
+  }
+
+  // Enhanced quick actions with stronger value propositions
+  const quickActions = [
+    {
+      icon: Search,
+      title: 'Find Qualified Leads',
+      description: 'Discover decision-makers with 95%+ email accuracy',
+      onClick: handleStartSearch,
+      gradient: 'from-blue-500 to-indigo-600',
+      benefit: '3x higher conversion rates'
+    },
+    {
+      icon: Download,
+      title: 'Export Your Data',
+      description: 'Download leads as CSV or push to your CRM',
+      onClick: handleExportAllData,
+      gradient: 'from-indigo-500 to-purple-600',
+      benefit: 'Seamless workflow integration'
+    },
+    {
+      icon: Plus,
+      title: 'Get More Credits',
+      description: 'Scale your lead generation with Pro Pack',
+      onClick: handleBuyCredits,
+      gradient: 'from-purple-500 to-pink-600',
+      benefit: '100 verified leads for $149'
+    }
+  ]
+
+  // Enhanced stats with more compelling metrics
+  const statsData = [
+    {
+      icon: Users,
+      value: user?.credits || 0,
+      label: 'Credits Available',
+      gradient: 'from-blue-500 to-indigo-600',
+      description: 'Ready to find leads'
+    },
+    {
+      icon: Target,
+      value: '0',
+      label: 'Leads Found',
+      gradient: 'from-indigo-500 to-purple-600',
+      description: 'Start your first search'
+    },
+    {
+      icon: DollarSign,
+      value: '$0',
+      label: 'Potential Revenue',
+      gradient: 'from-purple-500 to-pink-600',
+      description: 'Based on 5% conversion rate'
+    }
+  ]
+
+  // Success tips for new users
+  const successTips = [
+    {
+      icon: Target,
+      title: 'Target Decision Makers',
+      description: 'Focus on VP and C-level roles for higher conversion rates',
+      tip: 'Use titles like "VP of Sales", "CTO", "Marketing Director"'
+    },
+    {
+      icon: Zap,
+      title: 'Personalize Your Approach',
+      description: 'Use the AI-generated openers as starting points',
+      tip: 'Add your own touch to make them more authentic'
+    },
+    {
+      icon: Clock,
+      title: 'Follow Up Quickly',
+      description: 'Respond to interested leads within 24 hours',
+      tip: 'Set up automated follow-up sequences'
+    }
+  ]
+
+  return (
+    <div className="min-h-screen gradient-bg">
+      {/* Sticky Navigation */}
+      <nav className="nav-glass sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between items-center h-16">
+            <div className="flex items-center">
+              <h1 className="text-2xl font-bold text-gradient">LeadHarvest</h1>
+            </div>
+            <div className="flex items-center space-x-4">
+              <div className="glass-card px-4 py-2">
+                <div className="flex items-center text-sm text-gray-600">
+                  <Zap className="w-4 h-4 mr-2 text-primary-600" />
+                  {user?.total_credits || 0} credits remaining
+                </div>
+              </div>
+              <Button variant="outline" onClick={handleLogout} icon={LogOut}>
+                Logout
+              </Button>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Welcome Section */}
+        <div className="mb-8">
+          <h2 className="text-3xl font-bold text-gray-900 mb-2">
+            Welcome back, {user?.email}
+          </h2>
+          <p className="text-gray-600">
+            Ready to find your next qualified leads and grow your business?
+          </p>
+        </div>
+
+        {/* Stats Cards */}
+        <div className="grid md:grid-cols-3 gap-6 mb-8">
+          {statsData.map((stat, index) => (
+            <Card key={index} variant="glass" className="text-center p-6">
+              <IconBadge 
+                icon={stat.icon} 
+                gradient={stat.gradient} 
+                className="mx-auto mb-4" 
+              />
+              <div className="text-3xl font-bold text-gray-900 mb-1">{stat.value}</div>
+              <div className="text-sm text-gray-600 mb-2">{stat.label}</div>
+              <div className="text-xs text-primary-600 font-medium">{stat.description}</div>
+            </Card>
+          ))}
+        </div>
+
+        {/* Credits Section */}
+        <Card variant="pricing" className="mb-8">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-2xl font-bold text-gray-900 mb-2">
+                Your Lead Generation Power
+              </h3>
+              <p className="text-gray-600">
+                You have <span className="font-semibold text-primary-600">{user?.total_credits || 0} credits</span> ready to find qualified leads
+              </p>
+              {user && user.credits > 0 && (
+                <p className="text-sm text-green-600 mt-2">
+                  🎉 Ready to start finding leads that convert!
+                </p>
+              )}
+            </div>
+            <div className="flex items-center space-x-4">
+              {user && user.credits <= 0 && (
+                <div className="flex items-center text-warning-600">
+                  <AlertCircle className="w-5 h-5 mr-2" />
+                  <span className="text-sm font-medium">No credits left</span>
+                </div>
+              )}
+              <Button 
+                onClick={handleBuyCredits}
+                loading={loading}
+                icon={Plus}
+              >
+                Get More Credits
+              </Button>
+            </div>
+          </div>
+        </Card>
+
+        {/* Quick Actions */}
+        <div className="mb-8">
+          <h3 className="text-2xl font-bold text-gray-900 mb-6">Quick Actions</h3>
+          <div className="grid md:grid-cols-3 gap-6">
+            {quickActions.map((action, index) => (
+              <div key={index} onClick={action.onClick} className="cursor-pointer">
+                <Card variant="feature" className="text-center">
+                  <IconBadge 
+                    icon={action.icon} 
+                    gradient={action.gradient} 
+                    className="mx-auto mb-4" 
+                  />
+                  <h4 className="text-xl font-semibold text-gray-900 mb-2">{action.title}</h4>
+                  <p className="text-gray-600 mb-3">{action.description}</p>
+                  <div className="text-sm font-bold text-primary-600">
+                    {action.benefit}
+                  </div>
+                  {/* Show loading state for export */}
+                  {action.title === 'Export Your Data' && exportLoading && (
+                    <div className="mt-2">
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-indigo-600 mx-auto"></div>
+                    </div>
+                  )}
+                </Card>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Success Tips for New Users */}
+        {recentSearches.length === 0 && (
+          <div className="mb-8">
+            <h3 className="text-2xl font-bold text-gray-900 mb-6">💡 Pro Tips for Success</h3>
+            <div className="grid md:grid-cols-3 gap-6">
+              {successTips.map((tip, index) => (
+                <Card key={index} variant="feature" className="p-6">
+                  <div className="flex items-start">
+                    <IconBadge 
+                      icon={tip.icon} 
+                      size="sm" 
+                      className="mr-4 mt-1" 
+                    />
+                    <div className="flex-1">
+                      <h4 className="text-lg font-semibold text-gray-900 mb-2">{tip.title}</h4>
+                      <p className="text-gray-600 mb-3">{tip.description}</p>
+                      <div className="text-sm font-medium text-primary-600 bg-primary-50 px-3 py-2 rounded-lg">
+                        💡 {tip.tip}
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Recent Searches */}
+        <div>
+          <h3 className="text-2xl font-bold text-gray-900 mb-6">Recent Searches</h3>
+          {recentSearches.length === 0 ? (
+            <Card variant="feature" className="text-center py-12">
+              <IconBadge 
+                icon={Search} 
+                gradient="from-gray-400 to-gray-500" 
+                className="mx-auto mb-4" 
+              />
+              <h4 className="text-xl font-semibold text-gray-900 mb-2">Ready to Find Your First Leads?</h4>
+              <p className="text-gray-600 mb-6">
+                Start your first search to discover qualified prospects and see your results here
+              </p>
+              <Button onClick={handleStartSearch} icon={Search}>
+                Start Your First Search
+              </Button>
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {recentSearches.map((search) => (
+                <Card key={search.id} variant="default" className="p-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-lg font-semibold text-gray-900">
+                        Search #{search.id}
+                      </h4>
+                      <p className="text-gray-600">
+                        {search.total_leads_found} leads found • {search.valid_leads_count} verified
+                      </p>
+                    </div>
+                    <div className="flex items-center space-x-4">
+                      <span className={`px-3 py-1 rounded-full text-sm font-medium ${
+                        search.status === 'completed' 
+                          ? 'bg-green-100 text-green-800' 
+                          : 'bg-yellow-100 text-yellow-800'
+                      }`}>
+                        {search.status}
+                      </span>
+                      <Button 
+                        variant="outline" 
+                        size="sm"
+                        onClick={() => navigate(`/results/${search.id}`)}
+                      >
+                        View Results
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Call to Action */}
+        {user && user.credits <= 0 && (
+          <Card variant="pricing" className="mt-8 text-center">
+            <div className="max-w-2xl mx-auto">
+              <h3 className="text-2xl font-bold text-gray-900 mb-4">
+                Ready to Scale Your Lead Generation?
+              </h3>
+              <p className="text-gray-600 mb-6">
+                Get 100 verified leads with AI-generated openers for just $149. 
+                That's less than $1.50 per qualified lead!
+              </p>
+              <div className="flex flex-col sm:flex-row gap-4 justify-center">
+                <Button 
+                  onClick={handleBuyCredits}
+                  loading={loading}
+                  icon={Plus}
+                  size="lg"
+                >
+                  Get Pro Pack Now
+                </Button>
+                <Button 
+                  variant="outline"
+                  onClick={() => navigate('/')}
+                  size="lg"
+                >
+                  Learn More
+                </Button>
+              </div>
+            </div>
+          </Card>
+        )}
+      </div>
+    </div>
+  )
+}
